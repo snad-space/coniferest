@@ -200,6 +200,16 @@ impl PyCoreForest {
     }
 
     #[getter]
+    fn n_nodes(&self) -> usize {
+        on_forest_inner!(&self.0, forest => forest.n_nodes())
+    }
+
+    #[getter]
+    fn n_leaves(&self) -> usize {
+        on_forest_inner!(&self.0, forest => forest.n_leaves())
+    }
+
+    #[getter]
     fn num_threads(&self) -> usize {
         on_forest_inner!(&self.0, forest => forest.num_threads())
     }
