@@ -1,10 +1,17 @@
 use crate::float::Float;
 use crate::forest::inner::ForestInner;
 use crate::forest::py::DeltaSumHitCount;
-use ndarray::{ArrayRef1, ArrayRef2, ArrayView1, ArrayViewMut1, Zip};
+use ndarray::{ArrayRef1, ArrayRef2, ArrayView1, ArrayView2, ArrayViewMut1, Axis, Zip, s};
 use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use rayon::iter::IndexedParallelIterator;
+use rayon::iter::IntoParallelIterator;
+use rayon::iter::ParallelIterator;
+
+/// Result of a decision path computation: indices and index pointers.
+pub(crate) type DecisionPathPyResult<'py> =
+    PyResult<(Bound<'py, PyArray1<usize>>, Bound<'py, PyArray1<usize>>)>;
 
 #[inline]
 fn check_data<T>(data: &ArrayRef2<T>) -> PyResult<()> {
@@ -209,6 +216,89 @@ fn calc_apply_impl<T>(
 
     let zip = Zip::from(data.rows()).and(leaves.rows_mut());
     forest.parallel_process(zip, inner_fn, batch_size);
+}
+
+pub(crate) fn calc_decision_path_py<'py, T>(
+    py: Python<'py>,
+    forest: &ForestInner<T>,
+    data: &PyReadonlyArray2<'py, T>,
+    batch_size: usize,
+) -> DecisionPathPyResult<'py>
+where
+    T: Float,
+{
+    let data_view = data.as_array();
+    check_data(&data_view)?;
+
+    let indptr = unsafe { PyArray1::new(py, data_view.nrows() + 1, false) };
+    let mut indptr_view = unsafe { indptr.as_array_mut() };
+    let mut indptr_tail = indptr_view.slice_mut(s![1..]);
+
+    let v = calc_decision_path_impl(forest, &data_view, batch_size, &mut indptr_tail);
+    let indices = PyArray1::from_vec(py, v);
+
+    indptr_view[0] = 0;
+
+    Ok((indices, indptr))
+}
+
+fn calc_decision_path_impl<T>(
+    forest: &ForestInner<T>,
+    data: &ArrayRef2<T>,
+    batch_size: usize,
+    indptr: &mut ArrayRef1<usize>,
+) -> Vec<usize>
+where
+    T: Float,
+{
+    // An empty batch size would make `axis_chunks_iter` panic below.
+    let batch_size = batch_size.max(1);
+
+    let inner_fn = |(data, mut indptr): (ArrayView2<T>, ArrayViewMut1<usize>)| {
+        let mut nodes: Vec<usize> = Vec::new();
+
+        for (i, row) in data.rows().into_iter().enumerate() {
+            let sample = row.as_slice().unwrap();
+            for (tree, node_offset) in forest.iter_nodes() {
+                nodes.push(node_offset);
+                tree.for_each_split(sample, |_, _, child_index| {
+                    nodes.push(child_index + node_offset)
+                });
+            }
+
+            indptr[i] = nodes.len()
+        }
+
+        nodes
+    };
+
+    let data_chunks = data.axis_chunks_iter(Axis(0), batch_size);
+    let indptr_chunks = indptr.axis_chunks_iter_mut(Axis(0), batch_size);
+
+    let results: Vec<Vec<usize>> =
+        if let Some(thread_pool) = forest.parallel_pool(data_chunks.len(), 1) {
+            thread_pool.install(|| {
+                data_chunks
+                    .into_par_iter()
+                    .zip_eq(indptr_chunks.into_par_iter())
+                    .map(inner_fn)
+                    .collect()
+            })
+        } else {
+            data_chunks.zip(indptr_chunks).map(inner_fn).collect()
+        };
+
+    let mut final_offset = 0_usize;
+    for (vec, mut indptr) in results
+        .iter()
+        .zip(indptr.axis_chunks_iter_mut(Axis(0), batch_size))
+    {
+        indptr += final_offset;
+
+        final_offset += vec.len()
+    }
+
+    results.concat()
 }
 
 pub(crate) fn calc_leaf_values_py<'py, T>(
