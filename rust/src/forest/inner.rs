@@ -128,6 +128,7 @@ pub(super) struct ForestInner<T> {
     n_features: u32,
     num_threads: usize,
     leaf_offsets: OnceLock<Vec<usize>>,
+    node_offsets: OnceLock<Vec<usize>>,
     thread_pool: OnceLock<Option<rayon::ThreadPool>>,
 }
 
@@ -138,6 +139,7 @@ impl<T> ForestInner<T> {
             n_features,
             num_threads,
             leaf_offsets: OnceLock::new(),
+            node_offsets: OnceLock::new(),
             thread_pool: OnceLock::new(),
         }
     }
@@ -156,6 +158,7 @@ impl<T> ForestInner<T> {
             n_features,
             num_threads,
             leaf_offsets: OnceLock::new(),
+            node_offsets: OnceLock::new(),
             thread_pool: OnceLock::from(thread_pool),
         }
     }
@@ -164,8 +167,14 @@ impl<T> ForestInner<T> {
         &self.trees
     }
 
-    pub(crate) fn trees_mut(&mut self) -> &mut Vec<Arc<TreeInner<T>>> {
+    /// Drop the cached leaf and node offsets after the tree set changed.
+    fn invalidate_offsets(&mut self) {
         self.leaf_offsets.take();
+        self.node_offsets.take();
+    }
+
+    pub(crate) fn trees_mut(&mut self) -> &mut Vec<Arc<TreeInner<T>>> {
+        self.invalidate_offsets();
         &mut self.trees
     }
 
@@ -182,26 +191,45 @@ impl<T> ForestInner<T> {
         self.thread_pool.take();
     }
 
-    fn init_leaf_offsets(trees: &[Arc<TreeInner<T>>]) -> Vec<usize> {
-        let mut leaf_offsets = Vec::with_capacity(trees.len() + 1);
+    /// Prefix offsets for the per-tree index spaces, plus the total count.
+    ///
+    /// `len` returns the size of one tree's index space (leaves or nodes), so
+    /// the result has `trees.len() + 1` entries: the first `trees.len()` are
+    /// the offsets and the last one is the total.
+    fn init_offsets(
+        trees: &[Arc<TreeInner<T>>],
+        len_fn: impl Fn(&TreeInner<T>) -> usize,
+    ) -> Vec<usize> {
+        let mut offsets = Vec::with_capacity(trees.len() + 1);
         let mut offset = 0;
         for tree in trees {
-            leaf_offsets.push(offset);
-            offset += tree.n_leaves() as usize;
+            offsets.push(offset);
+            offset += len_fn(tree);
         }
-        leaf_offsets.push(offset);
-        leaf_offsets
+        offsets.push(offset);
+        offsets
     }
 
     fn leaf_offsets(&self) -> &[usize] {
         self.leaf_offsets
-            .get_or_init(|| Self::init_leaf_offsets(&self.trees))
+            .get_or_init(|| Self::init_offsets(&self.trees, |tree| tree.n_leaves() as usize))
+    }
+
+    fn node_offsets(&self) -> &[usize] {
+        self.node_offsets
+            .get_or_init(|| Self::init_offsets(&self.trees, |tree| tree.nodes().len()))
     }
 
     pub(crate) fn n_leaves(&self) -> usize {
         // When no trees are present, offsets are [0]
         *self.leaf_offsets().last().unwrap()
     }
+
+    pub(crate) fn n_nodes(&self) -> usize {
+        // When no trees are present, offsets are [0]
+        *self.node_offsets().last().unwrap()
+    }
+
     pub(super) fn init_thread_pool(n_jobs: usize) -> Option<rayon::ThreadPool> {
         if n_jobs == 1 {
             None
@@ -266,6 +294,10 @@ impl<T> ForestInner<T> {
         self.trees.iter().zip(self.leaf_offsets().iter().cloned())
     }
 
+    pub(super) fn iter_nodes(&self) -> impl Iterator<Item = (&Arc<TreeInner<T>>, usize)> {
+        self.trees.iter().zip(self.node_offsets().iter().cloned())
+    }
+
     pub(crate) fn get(&self, index: usize) -> Option<Arc<TreeInner<T>>> {
         self.trees.get(index).cloned()
     }
@@ -292,12 +324,13 @@ impl<T> ForestInner<T> {
             n_features: self.n_features,
             num_threads: self.num_threads,
             leaf_offsets: OnceLock::new(),
+            node_offsets: OnceLock::new(),
             thread_pool: OnceLock::new(),
         })
     }
 
     pub(crate) fn try_remove_tree(&mut self, index: usize) -> Option<Arc<TreeInner<T>>> {
-        self.leaf_offsets.take();
+        self.invalidate_offsets();
         if index >= self.trees.len() {
             None
         } else {
@@ -316,6 +349,7 @@ where
             n_features: self.n_features,
             num_threads: self.num_threads,
             leaf_offsets: self.leaf_offsets.clone(),
+            node_offsets: self.node_offsets.clone(),
             thread_pool: OnceLock::new(),
         }
     }
@@ -385,6 +419,89 @@ mod tests {
     fn empty_forest_has_no_leaves() {
         let forest = ForestInner::<f64>::new(3, 1);
         assert_eq!(forest.n_leaves(), 0);
+        assert_eq!(forest.n_nodes(), 0);
         assert_eq!(forest.iter().count(), 0);
+        assert_eq!(forest.iter_nodes().count(), 0);
+    }
+
+    /// Node offsets tile the global node-index space and agree with `n_nodes`.
+    #[test]
+    fn node_offsets_tile_node_index_space() {
+        let forest = build_forest(5, 3);
+
+        let total = forest.n_nodes();
+        // Sanity: several trees each with several nodes, so tiling is non-trivial.
+        assert!(total > forest.trees().len());
+
+        let mut seen = vec![false; total];
+        for (tree, offset) in forest.iter_nodes() {
+            for local in 0..tree.nodes().len() {
+                let global = offset + local;
+                assert!(
+                    global < total,
+                    "global node id {global} out of range 0..{total}"
+                );
+                assert!(
+                    !seen[global],
+                    "global node id {global} assigned to two trees"
+                );
+                seen[global] = true;
+            }
+        }
+        assert!(
+            seen.iter().all(|&s| s),
+            "some global node ids were never assigned"
+        );
+    }
+
+    /// Mutating the tree set must drop the cached leaf and node offsets.
+    #[test]
+    fn offsets_are_invalidated_on_mutation() {
+        let mut forest = build_forest(3, 3);
+
+        let expected_nodes = |forest: &ForestInner<f64>| {
+            forest
+                .trees()
+                .iter()
+                .map(|tree| tree.nodes().len())
+                .sum::<usize>()
+        };
+        let expected_leaves = |forest: &ForestInner<f64>| {
+            forest
+                .trees()
+                .iter()
+                .map(|tree| tree.n_leaves() as usize)
+                .sum::<usize>()
+        };
+
+        let removed = forest.try_remove_tree(0).unwrap();
+        assert_eq!(forest.n_nodes(), expected_nodes(&forest));
+        assert_eq!(forest.n_leaves(), expected_leaves(&forest));
+
+        let removed_again = forest.trees_mut().pop().unwrap();
+        assert_eq!(forest.n_nodes(), expected_nodes(&forest));
+        assert_eq!(forest.n_leaves(), expected_leaves(&forest));
+
+        let _ = (removed, removed_again);
+    }
+
+    /// Cloning carries the cached offsets over unchanged.
+    #[test]
+    fn clone_preserves_offsets() {
+        let forest = build_forest(3, 3);
+        let cloned = forest.clone();
+
+        assert_eq!(forest.n_nodes(), cloned.n_nodes());
+        assert_eq!(forest.n_leaves(), cloned.n_leaves());
+        assert_eq!(
+            forest
+                .iter_nodes()
+                .map(|(_, offset)| offset)
+                .collect::<Vec<_>>(),
+            cloned
+                .iter_nodes()
+                .map(|(_, offset)| offset)
+                .collect::<Vec<_>>(),
+        );
     }
 }
