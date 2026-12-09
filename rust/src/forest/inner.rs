@@ -210,12 +210,12 @@ impl<T> ForestInner<T> {
         offsets
     }
 
-    fn leaf_offsets(&self) -> &[usize] {
+    pub(crate) fn leaf_offsets(&self) -> &[usize] {
         self.leaf_offsets
             .get_or_init(|| Self::init_offsets(&self.trees, |tree| tree.n_leaves() as usize))
     }
 
-    fn node_offsets(&self) -> &[usize] {
+    pub(crate) fn node_offsets(&self) -> &[usize] {
         self.node_offsets
             .get_or_init(|| Self::init_offsets(&self.trees, |tree| tree.nodes().len()))
     }

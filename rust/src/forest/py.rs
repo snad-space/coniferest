@@ -210,6 +210,16 @@ impl PyCoreForest {
     }
 
     #[getter]
+    fn node_offsets<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<usize>> {
+        on_forest_inner!(&self.0, forest => PyArray1::from_slice(py, forest.node_offsets()))
+    }
+
+    #[getter]
+    fn leaf_offsets<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<usize>> {
+        on_forest_inner!(&self.0, forest => PyArray1::from_slice(py, forest.leaf_offsets()))
+    }
+
+    #[getter]
     fn num_threads(&self) -> usize {
         on_forest_inner!(&self.0, forest => forest.num_threads())
     }
