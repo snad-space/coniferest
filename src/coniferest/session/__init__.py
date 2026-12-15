@@ -70,11 +70,6 @@ class Session:
     model : Coniferest
         Anomaly detection model used
 
-    .. note::
-        New candidate indices are `numpy.uint64`. Mixing these with Python
-        `int` keys can make NumPy convert the keys to `float64`, which cannot
-        be used to index the data.
-
     Examples
     --------
 
