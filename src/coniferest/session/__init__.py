@@ -41,9 +41,8 @@ class Session:
         object, session is this session instance.
     known_labels : dict, optional
         Dictionary of known anomaly labels, keys are data/metadata indices
-        stored as `numpy.uint64`, values are labels of type `Label`. Keys
-        supplied by the user must also be `numpy.uint64`. Default is empty
-        dictionary.
+        stored as `numpy.uint64`, values are labels of type `Label`. Default
+        is empty dictionary.
     model : Coniferest or None, optional
         Anomaly detection model to use, default is `PineForest()`.
 
@@ -59,8 +58,7 @@ class Session:
         True if session is terminated
     known_labels : dict[np.uint64, Label]
         Current dictionary of known anomaly labels, keyed by data/metadata
-        indices stored as `numpy.uint64`. Keys supplied by the user must
-        also be `numpy.uint64`.
+        indices stored as `numpy.uint64`.
     known_anomalies : array-like
         Array of indices of known anomalies
     known_regulars : array-like
