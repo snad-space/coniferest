@@ -117,6 +117,94 @@ def test_tree_structure():
     assert_equal(np.sort(tree.value[leaf_mask]), np.sort(leaf_values))
 
 
+def test_core_forest_node_offsets(n_jobs):
+    """
+    node_offsets is the prefix sum of the per-tree node counts.
+    """
+    forest = build_forest(0, n_jobs=n_jobs)
+    offsets = forest.node_offsets
+
+    # One offset per tree, plus the total node count as the last entry.
+    assert isinstance(offsets, np.ndarray)
+    assert offsets.dtype == np.uintp
+    assert offsets.shape == (len(forest) + 1,)
+    assert offsets[0] == 0
+    assert offsets[-1] == forest.n_nodes
+
+    expected = [0]
+    for tree in forest:
+        expected.append(expected[-1] + tree.n_nodes)
+    assert_equal(offsets, expected)
+
+
+def test_core_forest_leaf_offsets(n_jobs):
+    """
+    leaf_offsets is the prefix sum of the per-tree leaf counts.
+    """
+    forest = build_forest(0, n_jobs=n_jobs)
+    offsets = forest.leaf_offsets
+
+    # One offset per tree, plus the total leaf count as the last entry.
+    assert isinstance(offsets, np.ndarray)
+    assert offsets.dtype == np.uintp
+    assert offsets.shape == (len(forest) + 1,)
+    assert offsets[0] == 0
+    assert offsets[-1] == forest.n_leaves
+
+    expected = [0]
+    for tree in forest:
+        expected.append(expected[-1] + tree.n_leaves)
+    assert_equal(offsets, expected)
+
+
+def test_core_forest_offsets_tile_index_space(n_jobs):
+    """
+    Shifting each tree's local node/leaf indices by its offset covers the
+    global index space 0..n_nodes / 0..n_leaves exactly once.
+    """
+    forest = build_forest(0, n_jobs=n_jobs)
+
+    for offsets, size_of in (
+        (forest.node_offsets, lambda tree: tree.n_nodes),
+        (forest.leaf_offsets, lambda tree: tree.n_leaves),
+    ):
+        total = offsets[-1]
+        seen = [False] * total
+        for tree, offset in zip(forest, offsets):
+            for local in range(size_of(tree)):
+                global_index = offset + local
+                assert 0 <= global_index < total
+                assert not seen[global_index]
+                seen[global_index] = True
+        assert all(seen)
+
+
+def test_core_forest_offsets_after_mutation(n_jobs):
+    """
+    Removing a tree recomputes the offset tables.
+    """
+    forest = build_forest(0, n_jobs=n_jobs)
+    # Materialise the cached offsets before mutating the forest.
+    assert forest.node_offsets[-1] == forest.n_nodes
+
+    del forest[1]
+    trees = list(forest)
+
+    assert_equal(forest.node_offsets, [0] + list(np.cumsum([tree.n_nodes for tree in trees])))
+    assert_equal(forest.leaf_offsets, [0] + list(np.cumsum([tree.n_leaves for tree in trees])))
+
+
+def test_core_forest_offsets_empty(n_jobs):
+    """
+    An empty forest exposes well-formed offset tables.
+    """
+    forest = build_forest(0, n_jobs=n_jobs) * 0
+
+    assert len(forest) == 0
+    assert_equal(forest.node_offsets, [0])
+    assert_equal(forest.leaf_offsets, [0])
+
+
 def _small_core_forest(dtype, *, n_features=4, seed=0, n_jobs=-1) -> CoreForest:
     rng = np.random.default_rng(seed)
     data = rng.standard_normal((256, n_features)).astype(dtype)

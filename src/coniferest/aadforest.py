@@ -444,6 +444,33 @@ class AADForest(Coniferest):
         """
         return self.evaluator.apply(x, output)
 
+    def decision_path(self, x):
+        """
+        Return the decision path of each sample through the forest.
+
+        Every sample is routed from the root of each tree down to a leaf,
+        visiting the nodes along the way. The visited nodes are reported as a
+        sparse indicator matrix in the global node-index space, together with
+        the per-tree node offsets, mirroring the output of
+        :meth:`sklearn.ensemble.IsolationForest.decision_path`.
+
+        Parameters
+        ----------
+        x : ndarray of shape (n_samples, n_features)
+            Input samples. The data is copied unless it is C-contiguous and of
+            the same dtype the trees were built on.
+
+        Returns
+        -------
+        indicator : scipy.sparse.csr_array of shape (n_samples, n_nodes)
+            Return a node indicator matrix where non zero elements indicates that the samples goes through the nodes.
+
+        n_nodes_ptr : ndarray of shape (n_trees + 1,)
+            The columns from ``indicator[n_nodes_ptr[i]:n_nodes_ptr[i+1]]`` gives
+            the indicator value for the i-th estimator.
+        """
+        return self.evaluator.decision_path(x)
+
     def distance(self, x, y=None, *, method=None):
         """
         Compute distance matrix between samples based on leaf co-occurrence.
