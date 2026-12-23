@@ -35,7 +35,7 @@ def test_onnx_aadforest(initial_weights):
         # coefficient rounding and summation instead of relative error alone.
         leaves = model.apply(data)
         np.testing.assert_array_equal(leaves, model.apply(data.astype(np.float32)))
-        contributions = model.evaluator.weights[leaves] * model.evaluator.leaf_values[leaves]
+        contributions = model.evaluator.weights[leaves] * model.evaluator.values[leaves]
         eps = np.finfo(np.float32).eps
         gamma = (model.n_trees + 1) * eps / (1 - (model.n_trees + 1) * eps)
         bound = gamma * np.abs(contributions).sum(axis=1)
